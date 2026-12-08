@@ -7,7 +7,7 @@
 # pip is removed from the venv after the install: nothing uses it at runtime and
 # its vendored libraries (urllib3, msgpack, setuptools) only add scanner findings.
 FROM ghcr.io/rake-pro/alpine-base:1.0@sha256:8e660bf9e35e5c3804ec5bac269a6cb33450d44c7643f531528fa5e2dc8c87db AS build
-ARG VERSION="2.19.1"
+ARG VERSION="2.19.2"
 RUN apk add --no-cache curl python3 py3-pip \
     && python3 -m venv /opt/venv \
     && curl -fsSL -o /tmp/requirements.txt \
