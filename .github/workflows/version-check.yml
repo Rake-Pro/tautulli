@@ -25,7 +25,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -44,23 +44,57 @@ jobs:
             echo "::error::Could not parse current VERSION from Dockerfile"; exit 1
           fi
 
+          # Resolve the release tag to its commit (follow an annotated tag once).
+          read -r tag_sha tag_type < <(gh api "repos/Tautulli/Tautulli/git/ref/tags/v${latest}" --jq '[.object.sha, .object.type] | @tsv')
+          if [ "$tag_type" = "tag" ]; then
+            tag_sha="$(gh api "repos/Tautulli/Tautulli/git/tags/${tag_sha}" --jq .object.sha)"
+          fi
+          req_sha="$(gh api repos/Tautulli/tautulli-baseimage/branches/python3 --jq .commit.sha)"
+          for v in "$tag_sha" "$req_sha"; do
+            if ! printf '%s' "$v" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::Not a 40-hex commit sha from the API: '$v'"; exit 1
+            fi
+          done
+
+          cur_tag_sha="$(sed -n 's/^ARG TAUTULLI_COMMIT="\([^"]*\)".*/\1/p' Dockerfile | head -n1)"
+          cur_req_sha="$(sed -n 's/^ARG REQUIREMENTS_COMMIT="\([^"]*\)".*/\1/p' Dockerfile | head -n1)"
+
           echo "current=$current" >> "$GITHUB_OUTPUT"
           echo "latest=$latest"   >> "$GITHUB_OUTPUT"
-          if [ "$latest" = "$current" ]; then
+          echo "tag_commit=$tag_sha" >> "$GITHUB_OUTPUT"
+          echo "req_commit=$req_sha" >> "$GITHUB_OUTPUT"
+          if [ "$latest" = "$current" ] && [ "$tag_sha" = "$cur_tag_sha" ] && [ "$req_sha" = "$cur_req_sha" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "Already on latest ($current)"
+            echo "Already on latest ($current), pins unchanged"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "Bump available: $current -> $latest"
+            echo "Change available: version $current -> $latest, tautulli $cur_tag_sha -> $tag_sha, requirements $cur_req_sha -> $req_sha"
           fi
 
       - name: Update Dockerfile
         if: steps.up.outputs.changed == 'true'
         env:
           LATEST: ${{ steps.up.outputs.latest }}
+          TAG_COMMIT: ${{ steps.up.outputs.tag_commit }}
+          REQ_COMMIT: ${{ steps.up.outputs.req_commit }}
         run: |
           set -euo pipefail
+          dl="$(mktemp -d)"
+          curl -fsSL -o "$dl/app.tgz" "https://github.com/Tautulli/Tautulli/archive/${TAG_COMMIT}.tar.gz"
+          curl -fsSL -o "$dl/requirements.txt" "https://raw.githubusercontent.com/Tautulli/tautulli-baseimage/${REQ_COMMIT}/requirements.txt"
+          tag_hash="$(sha256sum "$dl/app.tgz" | cut -d' ' -f1)"
+          req_hash="$(sha256sum "$dl/requirements.txt" | cut -d' ' -f1)"
+          for v in "$TAG_COMMIT" "$REQ_COMMIT"; do
+            printf '%s' "$v" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::Bad commit sha '$v'"; exit 1; }
+          done
+          for v in "$tag_hash" "$req_hash"; do
+            printf '%s' "$v" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::Bad sha256 '$v'"; exit 1; }
+          done
           sed -i -E "s|^(ARG VERSION=\")[^\"]+(\".*)$|\1${LATEST}\2|" Dockerfile
+          sed -i -E "s|^(ARG TAUTULLI_COMMIT=\")[^\"]+(\".*)$|\1${TAG_COMMIT}\2|" Dockerfile
+          sed -i -E "s|^(ARG TAUTULLI_SHA256=\")[^\"]+(\".*)$|\1${tag_hash}\2|" Dockerfile
+          sed -i -E "s|^(ARG REQUIREMENTS_COMMIT=\")[^\"]+(\".*)$|\1${REQ_COMMIT}\2|" Dockerfile
+          sed -i -E "s|^(ARG REQUIREMENTS_SHA256=\")[^\"]+(\".*)$|\1${req_hash}\2|" Dockerfile
           git --no-pager diff -- Dockerfile
 
       - name: Open pull request
@@ -79,6 +113,8 @@ jobs:
             | --- | --- |
             | Current | `${{ steps.up.outputs.current }}` |
             | Latest | `${{ steps.up.outputs.latest }}` |
+            | Tautulli commit | `${{ steps.up.outputs.tag_commit }}` |
+            | Requirements commit | `${{ steps.up.outputs.req_commit }}` |
 
             Source: GitHub releases of `Tautulli/Tautulli`
           labels: |
